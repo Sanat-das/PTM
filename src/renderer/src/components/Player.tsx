@@ -682,7 +682,7 @@ export function Player({ sessionId, fileIndex, resumePositionSec, title, theme, 
   return (
     <div
       ref={containerRef}
-      className="fixed inset-0 z-50 flex flex-col bg-black"
+      className="player-root fixed inset-x-0 bottom-0 top-[var(--ptm-titlebar-height)] z-50 flex flex-col bg-black"
       onDoubleClick={() => {
         const container = containerRef.current
         if (document.fullscreenElement) void document.exitFullscreen()

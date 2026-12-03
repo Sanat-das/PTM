@@ -35,6 +35,8 @@ body,
   /* Dark is the default; the light media query below overrides it. Setting
      color-scheme also paints native controls in the matching palette. */
   color-scheme: dark;
+  /* Height of the native Windows title-bar overlay; 0 where there is none. */
+  --ptm-titlebar-height: env(titlebar-area-height, 0px);
   --ptm-ink-950: #07090e;
   --ptm-ink-900: #0a0c12;
   --ptm-ink-850: #0e111a;
@@ -83,7 +85,12 @@ body {
   -webkit-font-smoothing: antialiased;
   /* The Windows title-bar overlay is drawn over the page; reserve its height
      so the app's own top bar isn't covered by the native window controls. */
-  padding-top: env(titlebar-area-height, 0px);
+  padding-top: var(--ptm-titlebar-height);
+}
+
+/* Fullscreen video fills the screen; there is no title bar to reserve space for. */
+.player-root:fullscreen {
+  --ptm-titlebar-height: 0px;
 }
 
 ::selection {
