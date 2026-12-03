@@ -39,6 +39,9 @@ import { probeAudioTracks } from './stream/probe.ts'
 import { searchTrailers } from './youtube/youtube.ts'
 
 let streamServer: StreamServer | null = null
+// A newer search supersedes an older one; abort the old HTTP fan-out so stale
+// provider requests stop consuming sockets and proxy bandwidth.
+let activeSearch: AbortController | null = null
 
 export function getStreamServer(): StreamServer {
   if (!streamServer) {
@@ -136,11 +139,15 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
   const server = getStreamServer()
 
   ipcMain.handle(IPC.search, async (_event, request: SearchRequest): Promise<SearchResponse> => {
+    activeSearch?.abort()
+    const controller = new AbortController()
+    activeSearch = controller
     const current = settings.get()
     const started = Date.now()
     const aggregated = await searchAll(request.query, request.filters, {
       trackers: current.trackers,
-      proxy: current.proxy.enabled ? current.proxy : undefined
+      proxy: current.proxy.enabled ? current.proxy : undefined,
+      signal: controller.signal
     })
 
     // The provider's own category filter is only a hint. Raw results go back to
@@ -377,6 +384,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
       if (!request || typeof request.sessionId !== 'string') {
         throw new Error('Invalid stream request')
       }
+      await server.start()
       const audioTrack = parseAudioTrack(request.audioTrack)
       const engineSession = engineManager.get(request.sessionId)
       const item = engineSession ? undefined : downloads.get(request.sessionId)
@@ -421,6 +429,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
       const item = engineSession ? undefined : downloads.get(sessionId)
       const file = fileAt(engineSession?.files, fileIndex) ?? fileAt(item?.files, fileIndex)
       if (!file) return []
+      await server.start()
       // Probing reads the header through the same byte-range path the player
       // uses; a slow torrent just yields an empty list (ffmpeg times out).
       return probeAudioTracks(server.directUrl(sessionId, fileIndex))
@@ -434,6 +443,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
       const item = session ? undefined : downloads.get(sessionId)
       const file = fileAt(session?.files, fileIndex) ?? fileAt(item?.files, fileIndex)
       if (!file || !file.isSubtitle || (file.ext !== 'srt' && file.ext !== 'vtt')) return null
+      await server.start()
       return server.subtitleUrl(sessionId, fileIndex)
     }
   )

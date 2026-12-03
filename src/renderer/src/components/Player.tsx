@@ -200,6 +200,9 @@ export function Player({ sessionId, fileIndex, resumePositionSec, title, theme, 
   // The first frame can be slow (torrent probing, transcoder startup), so the
   // stall watchdog only applies once this stream has actually played.
   const [hasPlayed, setHasPlayed] = useState(false)
+  // The browser draws its own large spinner and control bar as soon as a video
+  // element exists. Keep it out of sight until frames are actually playing.
+  const [videoVisible, setVideoVisible] = useState(false)
   const [subtitles, setSubtitles] = useState<
     Array<{ url: string; label: string; lang?: string }>
   >([])
@@ -369,6 +372,7 @@ export function Player({ sessionId, fileIndex, resumePositionSec, title, theme, 
 
   // Attach the stream to the video element once we know the URL.
   useEffect(() => {
+    setVideoVisible(false)
     const video = videoRef.current
     if (!video || !url) return
 
@@ -451,6 +455,7 @@ export function Player({ sessionId, fileIndex, resumePositionSec, title, theme, 
     }
     const onCanPlay = () => {
       setHasPlayed(true)
+      setVideoVisible(true)
       setStatus('Playing')
     }
     // After a buffer stall the browser fires `playing`, but `canplay` is not
@@ -458,6 +463,7 @@ export function Player({ sessionId, fileIndex, resumePositionSec, title, theme, 
     // video is already playing again.
     const onPlaying = () => {
       setHasPlayed(true)
+      setVideoVisible(true)
       setStatus('Playing')
     }
     const onWaiting = () => setStatus('Buffering…')
@@ -795,11 +801,13 @@ export function Player({ sessionId, fileIndex, resumePositionSec, title, theme, 
       <div className="relative flex min-h-0 flex-1 items-center justify-center bg-black">
         <video
           ref={videoRef}
-          controls
+          controls={videoVisible && status === 'Playing'}
           autoPlay
           playsInline
           crossOrigin="anonymous"
-          className="max-h-full max-w-full bg-black"
+          className={`max-h-full max-w-full bg-black transition-opacity duration-500 ${
+            videoVisible ? 'opacity-100' : 'opacity-0'
+          }`}
         >
           {subtitles.map((track) => (
             <track
@@ -813,10 +821,10 @@ export function Player({ sessionId, fileIndex, resumePositionSec, title, theme, 
           ))}
         </video>
 
-        {!error && status !== 'Playing' && (
+        {!error && (!videoVisible || status !== 'Playing') && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <div className="flex items-center gap-2 rounded-full bg-ink-900/80 px-4 py-2 text-xs text-mist-200">
-              <Loader2 size={14} className="spin" />
+            <div className="flex items-center gap-2 text-xs text-mist-400/70">
+              <Loader2 size={13} className="spin" />
               {status}
             </div>
           </div>

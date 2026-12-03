@@ -56,7 +56,7 @@ export const nyaaProvider: TorrentProvider = {
     url.searchParams.set('q', ctx.query)
     url.searchParams.set('c', '0_0')
 
-    const body = await httpText(url.toString(), { proxy: ctx.proxy, timeout: 20000 })
+    const body = await httpText(url.toString(), { proxy: ctx.proxy, timeout: 20000, signal: ctx.signal })
     if (body.status !== 200) throw new Error(`HTTP ${body.status}`)
 
     const doc = parser.parse(body.body) as {

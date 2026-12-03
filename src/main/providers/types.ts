@@ -11,6 +11,8 @@ export interface ProviderSearchContext {
   category?: string
   /** IMDB id, used by providers that index by imdb id (EZTV). */
   imdbId?: string
+  /** Cancels in-flight HTTP work when a newer search supersedes this one. */
+  signal?: AbortSignal
 }
 
 export interface TorrentProvider {

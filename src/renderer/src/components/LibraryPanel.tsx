@@ -16,7 +16,7 @@ import { formatBytes, formatDuration } from '../../../shared/filters.ts'
 import type { DownloadItem, LibraryEntry } from '../../../shared/types.ts'
 import { api } from '../lib/api.ts'
 import { useUiStore } from '../lib/store.ts'
-import { Overlay } from './SettingsPanel.tsx'
+import { Overlay } from './Overlay.tsx'
 
 interface LibraryPanelProps {
   /** Start playback of a continue-watching entry from where it stopped. */

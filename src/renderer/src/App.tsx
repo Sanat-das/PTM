@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { applyFilters } from '../../shared/filters.ts'
 import { BROWSE_CATEGORIES } from '../../shared/discover.ts'
@@ -9,16 +9,26 @@ import { useUiStore } from './lib/store.ts'
 import { AboutDialog } from './components/AboutDialog.tsx'
 import { BrowseStrip } from './components/BrowseStrip.tsx'
 import { DetailPanel } from './components/DetailPanel.tsx'
-import { DiagnosticsPanel } from './components/DiagnosticsPanel.tsx'
-import { DiscoverPanel } from './components/DiscoverPanel.tsx'
 import { FilterPanel } from './components/FilterPanel.tsx'
-import { LibraryPanel } from './components/LibraryPanel.tsx'
-import { Player } from './components/Player.tsx'
 import { ResultList } from './components/ResultList.tsx'
-import { SettingsPanel } from './components/SettingsPanel.tsx'
 import { TopBar } from './components/TopBar.tsx'
 import { ViewTabs } from './components/ViewTabs.tsx'
 import { useTorrentSession } from './hooks/useTorrentSession.ts'
+
+// Heavy, rarely-opened screens load on demand so first paint stays small.
+const DiagnosticsPanel = lazy(() =>
+  import('./components/DiagnosticsPanel.tsx').then((m) => ({ default: m.DiagnosticsPanel }))
+)
+const DiscoverPanel = lazy(() =>
+  import('./components/DiscoverPanel.tsx').then((m) => ({ default: m.DiscoverPanel }))
+)
+const LibraryPanel = lazy(() =>
+  import('./components/LibraryPanel.tsx').then((m) => ({ default: m.LibraryPanel }))
+)
+const Player = lazy(() => import('./components/Player.tsx').then((m) => ({ default: m.Player })))
+const SettingsPanel = lazy(() =>
+  import('./components/SettingsPanel.tsx').then((m) => ({ default: m.SettingsPanel }))
+)
 
 export default function App() {
   const submitted = useUiStore((state) => state.submitted)
@@ -124,6 +134,13 @@ export default function App() {
 
   return (
     <div className="flex h-full flex-col bg-ink-900 text-mist-100">
+      <div
+        className="ptm-titlebar fixed inset-x-0 top-0 z-[60] flex h-[var(--ptm-titlebar-height)] select-none items-center bg-ink-900 px-3 text-[11px] font-semibold tracking-wide text-mist-200"
+        title="Play Torrent Media"
+      >
+        PTM
+      </div>
+
       <TopBar
         onOpenSettings={() => useUiStore.getState().setPanel('settings')}
         onOpenLibrary={() => useUiStore.getState().setPanel('library')}
@@ -138,7 +155,9 @@ export default function App() {
 
         {view === 'discover' ? (
           <main className="min-w-0 flex-1">
-            <DiscoverPanel />
+            <Suspense fallback={null}>
+              <DiscoverPanel />
+            </Suspense>
           </main>
         ) : (
           <div className="flex min-w-0 flex-1 flex-col">
@@ -181,33 +200,37 @@ export default function App() {
         />
       </div>
 
-      {panel === 'settings' && <SettingsPanel />}
-      {panel === 'library' && (
-        <LibraryPanel
-          onResume={(entry) => {
-            void resumeFromLibrary(entry)
-            useUiStore.getState().setPanel('none')
-          }}
-        />
-      )}
-      {panel === 'diagnostics' && <DiagnosticsPanel />}
+      <Suspense fallback={null}>
+        {panel === 'settings' && <SettingsPanel />}
+        {panel === 'library' && (
+          <LibraryPanel
+            onResume={(entry) => {
+              void resumeFromLibrary(entry)
+              useUiStore.getState().setPanel('none')
+            }}
+          />
+        )}
+        {panel === 'diagnostics' && <DiagnosticsPanel />}
+      </Suspense>
       {panel === 'about' && (
         <AboutDialog onClose={() => useUiStore.getState().setPanel('none')} />
       )}
 
       {player && (
-        <Player
-          sessionId={player.sessionId}
-          fileIndex={player.fileIndex}
-          resumePositionSec={player.resumePositionSec}
-          title={player.title}
-          theme={player.theme}
-          imdbId={player.imdbId}
-          onClose={closePlayer}
-          onStop={() => {
-            void handleStop().finally(() => closePlayer())
-          }}
-        />
+        <Suspense fallback={null}>
+          <Player
+            sessionId={player.sessionId}
+            fileIndex={player.fileIndex}
+            resumePositionSec={player.resumePositionSec}
+            title={player.title}
+            theme={player.theme}
+            imdbId={player.imdbId}
+            onClose={closePlayer}
+            onStop={() => {
+              void handleStop().finally(() => closePlayer())
+            }}
+          />
+        </Suspense>
       )}
     </div>
   )

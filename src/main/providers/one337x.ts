@@ -87,7 +87,8 @@ export const one337xProvider: TorrentProvider = {
       try {
         body = await httpText(`https://1337x.to/search/${slug}/${page}/`, {
           proxy: ctx.proxy,
-          timeout: 20000
+          timeout: 20000,
+          signal: ctx.signal
         })
       } catch (error) {
         if (page === 1) throw error

@@ -33,6 +33,20 @@ test('httpText returns status and body', async () => {
   )
 })
 
+test('httpText aborts in-flight requests when the signal fires', async () => {
+  await withServer(
+    () => {
+      // Never answer: only the abort should settle this request.
+    },
+    async (baseUrl) => {
+      const controller = new AbortController()
+      const pending = httpText(`${baseUrl}/`, { signal: controller.signal })
+      controller.abort()
+      await assert.rejects(() => pending, /abort/i)
+    }
+  )
+})
+
 test('httpJson throws on non-2xx responses', async () => {
   await withServer(
     (_req, res) => {

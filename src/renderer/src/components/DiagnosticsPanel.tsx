@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { CheckCircle2, Loader2, XCircle } from 'lucide-react'
 import { api } from '../lib/api.ts'
 import { useUiStore } from '../lib/store.ts'
-import { Overlay } from './SettingsPanel.tsx'
+import { Overlay } from './Overlay.tsx'
 
 export function DiagnosticsPanel() {
   const setPanel = useUiStore((state) => state.setPanel)

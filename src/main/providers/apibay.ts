@@ -36,7 +36,7 @@ export const apibayProvider: TorrentProvider = {
     url.searchParams.set('q', ctx.query.trim() || '*')
     if (category) url.searchParams.set('cat', category)
 
-    const rows = await httpJson<ApibayRow[]>(url.toString(), { proxy: ctx.proxy, timeout: 20000 })
+    const rows = await httpJson<ApibayRow[]>(url.toString(), { proxy: ctx.proxy, timeout: 20000, signal: ctx.signal })
     if (!Array.isArray(rows)) return []
 
     const results = []

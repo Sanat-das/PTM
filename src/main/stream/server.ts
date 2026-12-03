@@ -33,6 +33,8 @@ interface HlsSession {
   exitCode: number | null
   spawnError?: Error
   stderr: () => string
+  /** Last time this session served a request; unused, kept for clarity. */
+  lastUsed: number
 }
 
 const MIME_BY_EXTENSION: Record<string, string> = {
@@ -376,6 +378,15 @@ export class StreamServer {
 
     if (file === 'index.m3u8') {
       let hls = this.hlsSessions.get(key)
+      // A cached session that errored out is not worth reusing.
+      if (hls && (hls.spawnError || (hls.exitCode !== null && hls.exitCode !== 0))) {
+        removeTempDir(hls.dir)
+        this.hlsSessions.delete(key)
+        hls = undefined
+      }
+      // Switching audio/file stops other *running* transcodes for this torrent
+      // but keeps finished ones cached, so switching back is instant.
+      this.stopRunningSiblings(sessionId, key)
       if (!hls) {
         const engine = this.engineFor(sessionId)
         const session = engine?.get(sessionId)
@@ -401,6 +412,8 @@ export class StreamServer {
           return
         }
       }
+
+      hls.lastUsed = Date.now()
 
       if (!fs.existsSync(hls.playlistPath)) {
         const ready = await this.waitForHlsFile(hls, res, hls.playlistPath, 15_000)
@@ -579,10 +592,6 @@ export class StreamServer {
       throw error
     }
 
-    // One transcode at a time per torrent: switching files or audio tracks
-    // must not leave the previous ffmpeg reading the same stream.
-    this.stopHls(sessionId)
-
     const { process, playlistPath, stderr } = started
     console.log('[stream] HLS start', {
       key,
@@ -601,10 +610,26 @@ export class StreamServer {
       process,
       startedAt: Date.now(),
       exitCode: null,
-      stderr
+      stderr,
+      lastUsed: Date.now()
     }
     this.hlsSessions.set(key, hls)
     return hls
+  }
+
+  /**
+   * Stops other transcodes for this torrent that are still running and drops
+   * incomplete ones, but keeps finished sessions cached for quick reuse when
+   * switching back (e.g. audio tracks).
+   */
+  private stopRunningSiblings(sessionId: string, keepKey: string): void {
+    for (const [key, session] of [...this.hlsSessions]) {
+      if (session.id !== sessionId || key === keepKey) continue
+      if (session.exitCode !== null) continue
+      session.process.kill()
+      removeTempDir(session.dir)
+      this.hlsSessions.delete(key)
+    }
   }
 
   /** Stops every transcode belonging to a torrent session. */

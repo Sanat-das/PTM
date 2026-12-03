@@ -1,6 +1,6 @@
 import { Info, X } from 'lucide-react'
 import { APP_MAKER, APP_NAME, APP_TAGLINE, PTM_VERSION } from '../../../shared/version.ts'
-import { Overlay } from './SettingsPanel.tsx'
+import { Overlay } from './Overlay.tsx'
 
 export function AboutDialog({ onClose }: { onClose: () => void }) {
   return (

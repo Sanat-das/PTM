@@ -214,12 +214,16 @@ if (!gotLock) {
     applyProxy()
     settings.onChange(applyProxy)
 
-    await getStreamServer().start()
+    // Register IPC and show the window first; the stream server only needs to
+    // be listening before a playback request arrives, and each playback IPC
+    // handler awaits it. This keeps startup off the critical path.
     registerIpc(() => mainWindow)
     registerAppMenu()
-    resumeIncompleteDownloads()
-
     createWindow()
+    void getStreamServer()
+      .start()
+      .catch((error) => console.warn('[stream] failed to start server', error))
+    resumeIncompleteDownloads()
     checkForUpdates()
 
     app.on('activate', () => {

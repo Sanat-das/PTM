@@ -55,7 +55,7 @@ export const ytsProvider: TorrentProvider = {
       url.searchParams.set('query', ctx.query)
       url.searchParams.set('limit', '50')
       try {
-        payload = await httpJson<YtsResponse>(url.toString(), { proxy: ctx.proxy, timeout: 15000 })
+        payload = await httpJson<YtsResponse>(url.toString(), { proxy: ctx.proxy, timeout: 15000, signal: ctx.signal })
         break
       } catch (error) {
         lastError = error as Error

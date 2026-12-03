@@ -30,7 +30,7 @@ export interface AggregatedSearch {
 export async function searchAll(
   query: string,
   filters: SearchFilters,
-  options: { trackers: string[]; proxy: ProviderSearchContext['proxy'] }
+  options: { trackers: string[]; proxy: ProviderSearchContext['proxy']; signal?: AbortSignal }
 ): Promise<AggregatedSearch> {
   const started = Date.now()
   // EZTV only works with an IMDb id, so it is held out of the fan-out and
@@ -50,7 +50,8 @@ export async function searchAll(
         proxy: options.proxy,
         trackers: options.trackers,
         theme,
-        category: filters.category
+        category: filters.category,
+        signal: options.signal
       }
       const results = await provider.search(ctx)
       return { provider, results }
@@ -104,7 +105,8 @@ export async function searchAll(
             query,
             imdbId,
             proxy: options.proxy,
-            trackers: options.trackers
+            trackers: options.trackers,
+            signal: options.signal
           })
         )
       )

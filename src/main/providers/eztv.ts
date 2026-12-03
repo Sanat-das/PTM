@@ -40,7 +40,8 @@ export const eztvProvider: TorrentProvider = {
 
     const payload = await httpJson<EztvResponse>(url.toString(), {
       proxy: ctx.proxy,
-      timeout: 15000
+      timeout: 15000,
+      signal: ctx.signal
     })
     const torrents = payload.torrents ?? []
 

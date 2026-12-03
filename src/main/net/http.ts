@@ -34,6 +34,8 @@ export interface HttpRequestOptions {
    * in memory for a hostile or broken endpoint.
    */
   maxBytes?: number
+  /** Aborts the request (and any redirect chained from it) when fired. */
+  signal?: AbortSignal
 }
 
 const DEFAULT_MAX_BYTES = 25 * 1024 * 1024
@@ -104,12 +106,15 @@ export async function httpBuffer(
     const result = await new Promise<HttpBufferResult>((resolvePromise, rejectPromise) => {
       // The absolute deadline must be released on every settle path.
       let timer: NodeJS.Timeout | null = null
+      let onAbort: () => void = () => {}
       const resolve = (value: HttpBufferResult) => {
         if (timer) clearTimeout(timer)
+        options.signal?.removeEventListener('abort', onAbort)
         resolvePromise(value)
       }
       const reject = (reason?: unknown) => {
         if (timer) clearTimeout(timer)
+        options.signal?.removeEventListener('abort', onAbort)
         rejectPromise(reason)
       }
 
@@ -159,6 +164,16 @@ export async function httpBuffer(
           res.on('error', reject)
         }
       )
+
+      onAbort = () => {
+        req.destroy()
+        reject(options.signal?.reason ?? new Error('Request aborted'))
+      }
+      if (options.signal?.aborted) {
+        onAbort()
+        return
+      }
+      options.signal?.addEventListener('abort', onAbort, { once: true })
 
       timer = setTimeout(() => {
         req.destroy(new Error(`Request timed out after ${deadlineMs}ms`))
