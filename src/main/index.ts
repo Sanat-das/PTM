@@ -1,4 +1,11 @@
-import { app, BrowserWindow, shell } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  Menu,
+  nativeTheme,
+  shell,
+  type MenuItemConstructorOptions
+} from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import { registerIpc, getStreamServer } from './ipc.ts'
@@ -8,6 +15,7 @@ import { setUserDataDir } from './app-paths.ts'
 import { settings } from './settings.ts'
 import { library } from './library.ts'
 import { downloads } from './downloads.ts'
+import { IPC } from '../shared/ipc.ts'
 import { APP_NAME } from '../shared/version.ts'
 
 let mainWindow: BrowserWindow | null = null
@@ -94,15 +102,50 @@ function checkForUpdates(): void {
     .catch(() => undefined)
 }
 
+function windowColors() {
+  return nativeTheme.shouldUseDarkColors
+    ? { background: '#0a0c12', color: '#0a0c12', symbolColor: '#c3c9d6' }
+    : { background: '#f4f6f9', color: '#f4f6f9', symbolColor: '#121722' }
+}
+
+function registerAppMenu(): void {
+  // Keep the standard menu roles and add an About entry the renderer can show.
+  const template: MenuItemConstructorOptions[] = [
+    { role: 'fileMenu' },
+    { role: 'editMenu' },
+    { role: 'viewMenu' },
+    { role: 'windowMenu' },
+    {
+      role: 'help',
+      submenu: [
+        {
+          label: `About ${APP_NAME}`,
+          click: () => mainWindow?.webContents.send(IPC.openAbout)
+        }
+      ]
+    }
+  ]
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+}
+
 function createWindow(): void {
+  // On Windows the title bar is drawn by the OS and ignores renderer CSS. A
+  // hidden bar with an overlay keeps the native controls and lets us color
+  // them from the system preference.
+  const colors = windowColors()
+  const titleBar =
+    process.platform === 'win32'
+      ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: colors.color, symbolColor: colors.symbolColor } }
+      : {}
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 920,
     minWidth: 1024,
     minHeight: 640,
     show: false,
-    backgroundColor: '#0a0c12',
+    backgroundColor: colors.background,
     title: APP_NAME,
+    ...titleBar,
     webPreferences: {
       preload: resolvePreload(),
       sandbox: false,
@@ -137,11 +180,21 @@ function createWindow(): void {
     void mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'))
   }
 
+  // Follow system theme changes at runtime, including the OS-drawn title bar.
+  const syncSystemTheme = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    const next = windowColors()
+    mainWindow.setBackgroundColor(next.background)
+    if (process.platform === 'win32') {
+      mainWindow.setTitleBarOverlay({ color: next.color, symbolColor: next.symbolColor })
+    }
+  }
+  nativeTheme.on('updated', syncSystemTheme)
+
   mainWindow.on('closed', () => {
+    nativeTheme.off('updated', syncSystemTheme)
     mainWindow = null
   })
-
-
 }
 
 // Keep a single instance: two copies would fight over the torrent ports and
@@ -163,6 +216,7 @@ if (!gotLock) {
 
     await getStreamServer().start()
     registerIpc(() => mainWindow)
+    registerAppMenu()
     resumeIncompleteDownloads()
 
     createWindow()

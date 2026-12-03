@@ -50,7 +50,8 @@ export const IPC = {
   downloadsGet: 'ptm:downloads-get',
   downloadsScan: 'ptm:downloads-scan',
   downloadsRemove: 'ptm:downloads-remove',
-  downloadsReveal: 'ptm:downloads-reveal'
+  downloadsReveal: 'ptm:downloads-reveal',
+  openAbout: 'ptm:open-about'
 } as const
 
 export interface SearchRequest {
@@ -153,4 +154,6 @@ export interface PtmApi {
   onDownloadComplete(cb: (item: DownloadItem) => void): () => void
   onTorrentStatus(cb: (status: TorrentStatus) => void): () => void
   onDownloadsSummary(cb: (summary: DownloadsSummary) => void): () => void
+  /** Native Help → About menu asks the renderer to show the About dialog. */
+  onOpenAbout(cb: () => void): () => void
 }

@@ -2,6 +2,36 @@
 
 All notable changes to Play Torrent Media (PTM) are documented here. Dates are ISO (YYYY-MM-DD).
 
+## [Unreleased]
+
+### Added
+- Player keyboard shortcuts: `←`/`→` seek 10 seconds (also resumes from the
+  end of a stalled stream).
+
+### Fixed
+- **HLS playback no longer stops partway through large torrents.** The 8 MB
+  browser range cap was also applied to ffmpeg's source read, so ffmpeg saw a
+  truncated file, produced only a few seconds of segments and ended the
+  playlist early (e.g. "Fall 2 Deadpoint 10bits" froze at 0:23). The internal
+  transcode source now streams to EOF with a much longer idle timeout.
+- **Large MKVs no longer sit at "Buffering from torrent…" forever.** ffmpeg
+  can take ~10s to probe a torrent and publish the first HLS playlist, but
+  hls.js retries a failed manifest only once. The server now holds the first
+  manifest request until the playlist (and fMP4 init segment) exist, and
+  concurrent retries share one transcoder instead of spawning and killing
+  competing ffmpeg processes. H.265/10-bit transcodes now use a faster preset,
+  2-second segments and forced keyframes, so the first frame appears in ~3s
+  rather than ~10s; the status reads "Preparing video…" until then.
+- Playback no longer gets stuck on the buffering spinner: it clears as soon as
+  the video fires `playing` (which can happen without a `canplay` event after a
+  stall), and a stream with no forward progress for 20 seconds now shows an
+  actionable retry message even when the status still reads "Playing".
+- Byte-range reads for browser playback that go silent are closed after 15
+  seconds, so the player receives a failure it can retry instead of buffering
+  forever.
+- "Retry with transcoding" now restarts the whole stream through the normal
+  path, keeping the resume position and consistent status.
+
 ## [0.3.0] - 2026-11-23
 
 ### Added

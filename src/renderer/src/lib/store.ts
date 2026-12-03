@@ -13,7 +13,7 @@ import {
 } from '../../../shared/types.ts'
 import { BROWSE_CATEGORIES } from '../../../shared/discover.ts'
 
-export type Panel = 'none' | 'settings' | 'library' | 'diagnostics'
+export type Panel = 'none' | 'settings' | 'library' | 'diagnostics' | 'about'
 export type View = 'search' | 'browse' | 'discover'
 
 export interface DiscoverSettings {

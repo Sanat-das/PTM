@@ -9,11 +9,19 @@ import { probeCanRemux } from './probe.ts'
 import { toVtt } from './subtitles.ts'
 
 /**
- * Cap open-ended range responses. A bare `Range: bytes=0-` would otherwise
- * open a read stream over the entire (multi-GB) file; bounded chunks let the
- * browser start playing after the first piece and seek with small requests.
+ * Cap open-ended range responses for the *browser's* media element. A bare
+ * `Range: bytes=0-` would otherwise open a read stream over the entire
+ * (multi-GB) file; bounded chunks let the browser start after the first piece
+ * and seek with small requests.
+ *
+ * This must NOT apply to ffmpeg: it reads the source from start to finish in
+ * one request and treats a short response as a corrupt/truncated file. The
+ * internal transcode source opts out via `?src=1` in `directUrl`.
  */
 const MAX_RANGE_BYTES = 8 * 1024 * 1024
+
+/** Source reads may wait much longer for a torrent piece than a browser seek. */
+const SOURCE_IDLE_TIMEOUT_MS = 120_000
 
 interface HlsSession {
   id: string
@@ -64,16 +72,26 @@ type EngineResolver = (sessionId: string) => TorrentEngine | undefined
  *
  * Binds to 127.0.0.1 and requires a per-launch token on every path.
  */
+/** How long a byte-range read may go silent before we close the response. */
+const DEFAULT_RANGE_IDLE_TIMEOUT_MS = 15_000
+
 export class StreamServer {
   private server: http.Server | null = null
   private port = 0
   private readonly token = randomBytes(16).toString('hex')
   private hlsSessions = new Map<string, HlsSession>()
+  /** In-flight transcode starts, so a manifest retry cannot spawn a second ffmpeg. */
+  private hlsPending = new Map<string, Promise<HlsSession>>()
 
   private readonly engineFor: EngineResolver
+  private readonly rangeIdleTimeoutMs: number
 
-  constructor(engineFor: EngineResolver) {
+  constructor(
+    engineFor: EngineResolver,
+    options: { rangeIdleTimeoutMs?: number } = {}
+  ) {
     this.engineFor = engineFor
+    this.rangeIdleTimeoutMs = options.rangeIdleTimeoutMs ?? DEFAULT_RANGE_IDLE_TIMEOUT_MS
   }
 
   async start(): Promise<void> {
@@ -127,6 +145,7 @@ export class StreamServer {
       removeTempDir(session.dir)
     }
     this.hlsSessions.clear()
+    this.hlsPending.clear()
     this.server?.close()
     this.server = null
     this.port = 0
@@ -136,9 +155,14 @@ export class StreamServer {
     return `http://127.0.0.1:${this.port}`
   }
 
-  /** Direct byte-range URL for a torrent file. */
-  directUrl(sessionId: string, fileIndex: number): string {
-    return `${this.baseUrl}/s/${this.token}/${sessionId}/${fileIndex}`
+  /**
+   * Direct byte-range URL for a torrent file. `full` marks the URL as the
+   * internal ffmpeg source: open-ended reads are served to EOF instead of
+   * being capped at MAX_RANGE_BYTES.
+   */
+  directUrl(sessionId: string, fileIndex: number, full = false): string {
+    const suffix = full ? '?src=1' : ''
+    return `${this.baseUrl}/s/${this.token}/${sessionId}/${fileIndex}${suffix}`
   }
 
   /**
@@ -182,6 +206,7 @@ export class StreamServer {
     const audioTrack =
       audioParam !== null && /^\d+$/.test(audioParam) ? Number(audioParam) : undefined
     const forceTranscode = url.searchParams.get('transcode') === '1'
+    const isSource = url.searchParams.get('src') === '1'
 
     // /s/<token>/<sessionId>/<fileIndex>
     if (segments[0] === 's' && segments.length === 4) {
@@ -189,7 +214,7 @@ export class StreamServer {
         res.writeHead(403).end('Forbidden')
         return
       }
-      await this.handleDirect(req, res, segments[2], Number(segments[3]), cors)
+      await this.handleDirect(req, res, segments[2], Number(segments[3]), isSource, cors)
       return
     }
 
@@ -221,6 +246,7 @@ export class StreamServer {
     res: http.ServerResponse,
     sessionId: string,
     fileIndex: number,
+    isSource: boolean,
     cors: Record<string, string>
   ): Promise<void> {
     const engine = this.engineFor(sessionId)
@@ -256,7 +282,7 @@ export class StreamServer {
           return
         }
         end = Math.min(end, total - 1)
-        if (end - start + 1 > MAX_RANGE_BYTES) end = start + MAX_RANGE_BYTES - 1
+        if (!isSource && end - start + 1 > MAX_RANGE_BYTES) end = start + MAX_RANGE_BYTES - 1
         status = 206
       }
     }
@@ -277,9 +303,63 @@ export class StreamServer {
     }
 
     const stream = await engine.createReadStream(sessionId, fileIndex, { start, end })
-    stream.on('error', () => res.destroy())
-    res.on('close', () => stream.destroy())
+
+    // WebTorrent's file iterator blocks until the requested pieces arrive. If
+    // no peer has them, it never yields and the browser sits at "Buffering…"
+    // forever — there is no HTTP error for the player to react to. Close a
+    // silent read so the request fails visibly and can be retried.
+    let idleTimer: NodeJS.Timeout | null = null
+    const clearIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer)
+      idleTimer = null
+    }
+    const armIdleTimer = () => {
+      clearIdleTimer()
+      idleTimer = setTimeout(() => {
+        console.warn('[stream] byte-range read stalled; closing response')
+        stream.destroy()
+        res.destroy()
+      }, isSource ? SOURCE_IDLE_TIMEOUT_MS : this.rangeIdleTimeoutMs)
+    }
+    armIdleTimer()
+
+    stream.on('data', armIdleTimer)
+    stream.on('error', () => {
+      clearIdleTimer()
+      res.destroy()
+    })
+    stream.on('end', clearIdleTimer)
+    res.on('close', () => {
+      clearIdleTimer()
+      stream.destroy()
+    })
     stream.pipe(res)
+  }
+
+  /**
+   * ffmpeg needs time to probe a torrent and write its first segment. hls.js
+   * retries a failing manifest only once, so answering 503 in that window
+   * ends playback before the video ever starts. Hold the request until the
+   * file appears (or ffmpeg fails) instead of burning its retry budget.
+   */
+  private async waitForHlsFile(
+    hls: HlsSession,
+    res: http.ServerResponse,
+    target: string,
+    timeoutMs: number
+  ): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs
+    while (!res.destroyed && !res.writableEnded) {
+      if (fs.existsSync(target)) return true
+      if (hls.spawnError || hls.exitCode !== null) return false
+      if (Date.now() >= deadline) {
+        console.warn('[stream] timed out waiting for', path.basename(target))
+        return false
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    }
+    console.warn('[stream] manifest request closed while waiting for', path.basename(target))
+    return false
   }
 
   private async handleHls(
@@ -303,31 +383,54 @@ export class StreamServer {
           res.writeHead(404).end('Unknown session')
           return
         }
-        hls = await this.createHlsSession(sessionId, fileIndex, audioTrack, forceTranscode)
+        // A retry can arrive while the first probe is still running. Share
+        // that in-flight start instead of spawning a second ffmpeg and
+        // having it kill the first one via stopHls().
+        let pending = this.hlsPending.get(key)
+        if (!pending) {
+          pending = this.createHlsSession(sessionId, fileIndex, audioTrack, forceTranscode)
+          this.hlsPending.set(key, pending)
+          void pending.finally(() => this.hlsPending.delete(key)).catch(() => undefined)
+        }
+        try {
+          hls = await pending
+        } catch (error) {
+          if (res.destroyed) return
+          console.error('[stream] could not start transcode', (error as Error).message)
+          res.writeHead(502, cors).end('Could not start the transcoder.')
+          return
+        }
       }
 
       if (!fs.existsSync(hls.playlistPath)) {
-        // Any exit before the playlist exists means the transcode failed
-        // (even "success" with no output, e.g. an unreadable input).
-        const failure = hls.spawnError ?? (hls.exitCode !== null)
-        if (failure) {
-          const detail = hls.stderr() || hls.spawnError?.message || `ffmpeg exited (${hls.exitCode})`
-          console.error('[stream] transcode failed', detail)
-          res.writeHead(502, cors).end('Transcode failed. The file may be corrupt or unsupported.')
+        const ready = await this.waitForHlsFile(hls, res, hls.playlistPath, 15_000)
+        if (!ready) {
+          if (res.destroyed) return
+          // Any exit before the playlist exists means the transcode failed
+          // (even "success" with no output, e.g. an unreadable input).
+          const failure = hls.spawnError ?? (hls.exitCode !== null)
+          if (failure) {
+            const detail = hls.stderr() || hls.spawnError?.message || `ffmpeg exited (${hls.exitCode})`
+            console.error('[stream] transcode failed', detail)
+            res.writeHead(502, cors).end('Transcode failed. The file may be corrupt or unsupported.')
+            return
+          }
+          res.writeHead(503, { ...cors, 'retry-after': '1' }).end('Playlist not ready')
           return
         }
-        // ffmpeg is still probing the stream; hls.js will retry the playlist.
-        res.writeHead(503, { ...cors, 'retry-after': '1' }).end('Playlist not ready')
-        return
       }
 
       const playlist = fs.readFileSync(hls.playlistPath, 'utf8')
       // With temp_file the playlist can appear just before the fMP4 init
       // segment is renamed into place. Don't hand clients a manifest whose
       // EXT-X-MAP target would 404.
-      if (playlist.includes('#EXT-X-MAP') && !fs.existsSync(path.join(hls.dir, 'init.mp4'))) {
-        res.writeHead(503, { ...cors, 'retry-after': '1' }).end('Init segment not ready')
-        return
+      const initPath = path.join(hls.dir, 'init.mp4')
+      if (playlist.includes('#EXT-X-MAP') && !fs.existsSync(initPath)) {
+        const ready = await this.waitForHlsFile(hls, res, initPath, 15_000)
+        if (!ready && !res.destroyed) {
+          res.writeHead(503, { ...cors, 'retry-after': '1' }).end('Init segment not ready')
+          return
+        }
       }
       const segmentParams = new URLSearchParams()
       if (audioTrack !== undefined) segmentParams.set('audio', String(audioTrack))
@@ -442,7 +545,10 @@ export class StreamServer {
   ): Promise<HlsSession> {
     const key = `${sessionId}:${fileIndex}:${audioTrack ?? 'default'}:${forceTranscode ? 't' : 'r'}`
     const dir = makeTempDir()
-    const source = this.directUrl(sessionId, fileIndex)
+    // ffmpeg reads this URL from the first byte to EOF in a single request;
+    // serving it through the browser-oriented 8 MB range cap makes it report
+    // "Stream ends prematurely" and write a short, ended playlist.
+    const source = this.directUrl(sessionId, fileIndex, true)
 
     // Stream-copy when the codecs allow it: the first segment is ready in
     // milliseconds instead of after encoding several seconds of video. An
@@ -478,6 +584,14 @@ export class StreamServer {
     this.stopHls(sessionId)
 
     const { process, playlistPath, stderr } = started
+    console.log('[stream] HLS start', {
+      key,
+      dir,
+      source,
+      remux,
+      audioTrack,
+      forceTranscode
+    })
 
     const hls: HlsSession = {
       id: sessionId,

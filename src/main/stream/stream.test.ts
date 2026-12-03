@@ -140,6 +140,36 @@ function makeSampleMkv(dir: string): string {
   return target
 }
 
+/** Larger than the 8 MB browser range cap, so a truncated source is visible. */
+function makeLargeSampleVideo(dir: string): string {
+  const target = path.join(dir, 'large.mp4')
+  execFileSync(
+    ffmpegPath as unknown as string,
+    [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=size=640x480:rate=24:duration=20',
+      '-c:v',
+      'libx264',
+      '-preset',
+      'ultrafast',
+      // Lossless so the fixture reliably exceeds the 8 MB range cap.
+      '-crf',
+      '0',
+      '-pix_fmt',
+      'yuv420p',
+      '-y',
+      target
+    ],
+    { stdio: 'ignore' }
+  )
+  return target
+}
+
 async function waitForPlaylist(
   server: StreamServer,
   playlistUrl: string,
@@ -225,6 +255,96 @@ test('open-ended byte ranges are capped to a bounded chunk', async (t) => {
   assert.equal((await res.arrayBuffer()).byteLength, cap)
 })
 
+test('the internal ffmpeg source is not capped to a browser-sized range', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptm-test-'))
+  const video = makeLargeSampleVideo(dir)
+  const engine = new FakeEngine(video)
+  const server = new StreamServer(() => engine)
+  await server.start()
+  t.after(() => {
+    server.stop()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  const total = fs.statSync(video).size
+  assert.ok(total > 8 * 1024 * 1024, 'the fixture must exceed the browser range cap')
+
+  const source = await fetch(server.directUrl('s1', 0, true), {
+    headers: { range: 'bytes=0-' }
+  })
+  assert.equal(source.status, 206)
+  assert.equal(source.headers.get('content-range'), `bytes 0-${total - 1}/${total}`)
+  assert.equal((await source.arrayBuffer()).byteLength, total)
+
+  // Ordinary browser requests keep the bounded 8 MB chunk.
+  const browser = await fetch(server.directUrl('s1', 0), {
+    headers: { range: 'bytes=0-' }
+  })
+  assert.equal(
+    browser.headers.get('content-range'),
+    `bytes 0-${8 * 1024 * 1024 - 1}/${total}`
+  )
+  await browser.body?.cancel()
+})
+
+test('an HLS transcode consumes the whole file, not just the first 8 MB', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptm-test-'))
+  const video = makeLargeSampleVideo(dir)
+  const engine = new FakeEngine(video)
+  const server = new StreamServer(() => engine)
+  await server.start()
+  t.after(() => {
+    server.stop()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  const playlistUrl = server.hlsUrl('s1', 0)
+  // The first manifest request must wait for ffmpeg rather than fail fast.
+  const first = await fetch(playlistUrl)
+  assert.equal(first.status, 200)
+
+  let playlist = ''
+  for (let attempt = 0; attempt < 120; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    const response = await fetch(playlistUrl)
+    if (response.status !== 200) continue
+    playlist = await response.text()
+    if (playlist.includes('#EXT-X-ENDLIST')) break
+  }
+  assert.ok(playlist.includes('#EXT-X-ENDLIST'), `transcode never finished:\n${playlist}`)
+  const seconds = [...playlist.matchAll(/#EXTINF:([\d.]+),/g)].reduce(
+    (sum, match) => sum + Number(match[1]),
+    0
+  )
+  assert.ok(seconds > 18, `expected the full ~20s video, got ${seconds}s`)
+})
+
+test('a hung byte-range read is closed instead of buffering forever', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptm-test-'))
+  const video = makeSampleVideo(dir)
+  const engine = new FakeEngine(video)
+  // WebTorrent blocks on a piece no peer has: the iterator never yields a
+  // chunk and never ends, so the HTTP response would otherwise hang forever.
+  engine.createReadStream = async () => new Readable({ read() {} })
+  const server = new StreamServer(() => engine, { rangeIdleTimeoutMs: 200 })
+  await server.start()
+  t.after(() => {
+    server.stop()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  const started = Date.now()
+  let failed = false
+  try {
+    const response = await fetch(server.directUrl('s1', 0))
+    await response.arrayBuffer()
+  } catch {
+    failed = true
+  }
+  assert.equal(failed, true, 'a stalled byte-range read should close the connection')
+  assert.ok(Date.now() - started < 2000, 'the stalled read should be closed promptly')
+})
+
 test('stream server produces an HLS playlist via ffmpeg', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptm-test-'))
   const video = makeSampleVideo(dir)
@@ -238,9 +358,11 @@ test('stream server produces an HLS playlist via ffmpeg', async (t) => {
 
   const playlistUrl = server.hlsUrl('s1', 0)
 
-  // The first request boots the transcoder and asks the client to retry.
+  // The first request boots the transcoder and waits for the playlist: hls.js
+  // only retries a failed manifest once, so a 503 here would end playback.
   const first = await fetch(playlistUrl)
-  assert.equal(first.status, 503)
+  assert.equal(first.status, 200)
+  assert.match(await first.text(), /#EXTINF/)
 
   const playlist = await waitForPlaylist(server, playlistUrl, 40)
   assert.ok(playlist.includes('#EXTM3U'), 'playlist should be a valid m3u8')
@@ -313,7 +435,8 @@ test('stream server transcodes an H.265 MKV to HLS', async (t) => {
 
   const playlistUrl = server.hlsUrl('s1', 0)
   const first = await fetch(playlistUrl)
-  assert.equal(first.status, 503)
+  assert.equal(first.status, 200)
+  assert.match(await first.text(), /#EXTINF/)
 
   const playlist = await waitForPlaylist(server, playlistUrl, 60)
   assert.ok(playlist.includes('#EXTM3U'), 'playlist should be a valid m3u8')

@@ -6,6 +6,7 @@ import { DEFAULT_FILTERS, type TorrentResult } from '../../shared/types.ts'
 import { api } from './lib/api.ts'
 import { toast } from 'sonner'
 import { useUiStore } from './lib/store.ts'
+import { AboutDialog } from './components/AboutDialog.tsx'
 import { BrowseStrip } from './components/BrowseStrip.tsx'
 import { DetailPanel } from './components/DetailPanel.tsx'
 import { DiagnosticsPanel } from './components/DiagnosticsPanel.tsx'
@@ -94,6 +95,9 @@ export default function App() {
     })
   }, [queryClient])
 
+  // The native Help → About menu asks us to show the in-app dialog.
+  useEffect(() => api.onOpenAbout(() => useUiStore.getState().setPanel('about')), [])
+
   // Once metadata arrives and the torrent has exactly one video file, play it.
   // Only once per session: closing the player must not reopen it.
   useEffect(() => {
@@ -124,6 +128,7 @@ export default function App() {
         onOpenSettings={() => useUiStore.getState().setPanel('settings')}
         onOpenLibrary={() => useUiStore.getState().setPanel('library')}
         onOpenDiagnostics={() => useUiStore.getState().setPanel('diagnostics')}
+        onOpenAbout={() => useUiStore.getState().setPanel('about')}
       />
 
       <ViewTabs />
@@ -186,6 +191,9 @@ export default function App() {
         />
       )}
       {panel === 'diagnostics' && <DiagnosticsPanel />}
+      {panel === 'about' && (
+        <AboutDialog onClose={() => useUiStore.getState().setPanel('none')} />
+      )}
 
       {player && (
         <Player

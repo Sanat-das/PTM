@@ -75,6 +75,11 @@ const api: PtmApi = {
     const listener = (_event: unknown, summary: DownloadsSummary) => cb(summary)
     ipcRenderer.on('ptm:downloads-summary', listener)
     return () => ipcRenderer.removeListener('ptm:downloads-summary', listener)
+  },
+  onOpenAbout: (cb: () => void) => {
+    const listener = () => cb()
+    ipcRenderer.on(IPC.openAbout, listener)
+    return () => ipcRenderer.removeListener(IPC.openAbout, listener)
   }
 }
 

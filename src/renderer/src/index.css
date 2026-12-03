@@ -1,22 +1,24 @@
 @import 'tailwindcss';
 
+/* Semantic palette: components only use these names. Their concrete values are
+   swapped by the OS preference below, so no component needs theme logic. */
 @theme {
-  --color-ink-950: #07090e;
-  --color-ink-900: #0a0c12;
-  --color-ink-850: #0e111a;
-  --color-ink-800: #12161f;
-  --color-ink-700: #1a1f2b;
-  --color-ink-600: #242b3a;
-  --color-ink-500: #333c50;
-  --color-mist-400: #8b93a7;
-  --color-mist-200: #c3c9d6;
-  --color-mist-100: #e6e9ef;
-  --color-accent-500: #5b8cff;
-  --color-accent-400: #7ba3ff;
-  --color-accent-600: #3f6fe6;
-  --color-good-500: #3ecf8e;
-  --color-warn-500: #f5a623;
-  --color-bad-500: #f2555a;
+  --color-ink-950: var(--ptm-ink-950);
+  --color-ink-900: var(--ptm-ink-900);
+  --color-ink-850: var(--ptm-ink-850);
+  --color-ink-800: var(--ptm-ink-800);
+  --color-ink-700: var(--ptm-ink-700);
+  --color-ink-600: var(--ptm-ink-600);
+  --color-ink-500: var(--ptm-ink-500);
+  --color-mist-400: var(--ptm-mist-400);
+  --color-mist-200: var(--ptm-mist-200);
+  --color-mist-100: var(--ptm-mist-100);
+  --color-accent-500: var(--ptm-accent-500);
+  --color-accent-400: var(--ptm-accent-400);
+  --color-accent-600: var(--ptm-accent-600);
+  --color-good-500: var(--ptm-good-500);
+  --color-warn-500: var(--ptm-warn-500);
+  --color-bad-500: var(--ptm-bad-500);
 
   --font-sans: 'Segoe UI', system-ui, -apple-system, sans-serif;
   --font-mono: 'Cascadia Code', 'JetBrains Mono', ui-monospace, monospace;
@@ -29,22 +31,96 @@ body,
   margin: 0;
 }
 
+:root {
+  /* Dark is the default; the light media query below overrides it. Setting
+     color-scheme also paints native controls in the matching palette. */
+  color-scheme: dark;
+  --ptm-ink-950: #07090e;
+  --ptm-ink-900: #0a0c12;
+  --ptm-ink-850: #0e111a;
+  --ptm-ink-800: #12161f;
+  --ptm-ink-700: #1a1f2b;
+  --ptm-ink-600: #242b3a;
+  --ptm-ink-500: #333c50;
+  --ptm-mist-400: #8b93a7;
+  --ptm-mist-200: #c3c9d6;
+  --ptm-mist-100: #e6e9ef;
+  --ptm-accent-500: #5b8cff;
+  --ptm-accent-400: #7ba3ff;
+  --ptm-accent-600: #3f6fe6;
+  --ptm-good-500: #3ecf8e;
+  --ptm-warn-500: #f5a623;
+  --ptm-bad-500: #f2555a;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --ptm-ink-950: #ffffff;
+    --ptm-ink-900: #f4f6f9;
+    --ptm-ink-850: #fbfcfe;
+    --ptm-ink-800: #ffffff;
+    --ptm-ink-700: #e5e8ef;
+    --ptm-ink-600: #d3d8e2;
+    --ptm-ink-500: #b6bdca;
+    --ptm-mist-400: #606a7e;
+    --ptm-mist-200: #2c3444;
+    --ptm-mist-100: #121722;
+    --ptm-accent-500: #2563eb;
+    --ptm-accent-400: #1d4ed8;
+    --ptm-accent-600: #1e40af;
+    --ptm-good-500: #0f9d63;
+    --ptm-warn-500: #a85b00;
+    --ptm-bad-500: #d92d3c;
+  }
+}
+
 body {
   background: var(--color-ink-900);
   color: var(--color-mist-100);
   font-family: var(--font-sans);
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
+  /* The Windows title-bar overlay is drawn over the page; reserve its height
+     so the app's own top bar isn't covered by the native window controls. */
+  padding-top: env(titlebar-area-height, 0px);
 }
 
-@layer base {
-  /* One consistent focus indicator on every interactive element; components
-     that strip outlines must provide a replacement. */
-  :focus-visible {
-    outline: 2px solid var(--color-accent-400);
-    outline-offset: 2px;
-    border-radius: 2px;
-  }
+::selection {
+  background: var(--color-accent-600);
+  color: #fff;
+}
+
+/* No global focus ring: keep the browser from painting its own blue outline
+   around focused controls. */
+:focus-visible {
+  outline: none;
+}
+
+/* Keep selects in the app's palette, including the dropdown list, with a
+   custom chevron instead of the platform's default arrow. */
+select {
+  appearance: none;
+  padding-right: 2rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%238b93a7' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.55rem center;
+  background-size: 1rem;
+  cursor: pointer;
+  transition: border-color 0.15s ease;
+}
+
+select:hover {
+  border-color: var(--color-ink-500);
+}
+
+select:focus {
+  border-color: var(--color-accent-500);
+}
+
+select option {
+  background: var(--color-ink-800);
+  color: var(--color-mist-100);
 }
 
 ::-webkit-scrollbar {

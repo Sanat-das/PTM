@@ -1,9 +1,19 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { X, Loader2, AlertTriangle, Octagon, Volume2, Check } from 'lucide-react'
 import { api } from '../lib/api.ts'
 import type { AudioTrackInfo } from '../../../shared/types.ts'
 import { APP_NAME } from '../../../shared/version.ts'
+
+/**
+ * A torrent that stops delivering pieces leaves the video element in
+ * `waiting` forever — there is no fatal hls.js error to retry on. Treat a long
+ * stretch without playback progress as a dead point, not a slow buffer.
+ */
+const STALL_TIMEOUT_MS = 20_000
+const STALL_CHECK_MS = 2_000
+/** Seconds jumped by the left/right arrow keys. */
+const SEEK_STEP_SEC = 10
 
 const LANGUAGE_LABELS: Record<string, string> = {
   eng: 'English',
@@ -161,6 +171,9 @@ export function Player({ sessionId, fileIndex, resumePositionSec, title, theme, 
   const pendingSeekRef = useRef<number | null>(null)
   // The remembered-language preference is applied once per file, not on every render.
   const preferenceAppliedRef = useRef(false)
+  // Distinguishes a genuinely finished video from one frozen at the end of
+  // the data received so far.
+  const endedRef = useRef(false)
   const settingsQuery = useQuery({
     queryKey: ['settings'],
     queryFn: () => api.settingsGet(),
@@ -180,6 +193,13 @@ export function Player({ sessionId, fileIndex, resumePositionSec, title, theme, 
   const [error, setError] = useState<string | null>(null)
   const [status, setStatus] = useState<string>('Preparing stream…')
   const [canForceTranscode, setCanForceTranscode] = useState(false)
+  // Bumping these restarts the stream from scratch (including after a stall),
+  // instead of calling streamStart a second time with inconsistent state.
+  const [forceTranscode, setForceTranscode] = useState(false)
+  const [restartKey, setRestartKey] = useState(0)
+  // The first frame can be slow (torrent probing, transcoder startup), so the
+  // stall watchdog only applies once this stream has actually played.
+  const [hasPlayed, setHasPlayed] = useState(false)
   const [subtitles, setSubtitles] = useState<
     Array<{ url: string; label: string; lang?: string }>
   >([])
@@ -314,10 +334,12 @@ export function Player({ sessionId, fileIndex, resumePositionSec, title, theme, 
   useEffect(() => {
     let cancelled = false
 
-    async function start(forceTranscode: boolean) {
+    async function start() {
       try {
         setError(null)
         setUrl(null)
+        setHasPlayed(false)
+        endedRef.current = false
         const switching = selectedAudio !== null
         setStatus(switching ? 'Switching audio…' : forceTranscode ? 'Starting transcoder…' : 'Preparing stream…')
         const target = await api.streamStart({
@@ -332,18 +354,18 @@ export function Player({ sessionId, fileIndex, resumePositionSec, title, theme, 
         setUrl(target.url)
         setCanForceTranscode(target.mode === 'direct' && selectedAudio === null)
         setStatus(
-          target.mode === 'hls' ? 'Buffering from torrent…' : 'Connecting to torrent…'
+          target.mode === 'hls' ? 'Preparing video…' : 'Connecting to torrent…'
         )
       } catch (err) {
         if (!cancelled) setError((err as Error).message)
       }
     }
 
-    void start(false)
+    void start()
     return () => {
       cancelled = true
     }
-  }, [sessionId, fileIndex, selectedAudio])
+  }, [sessionId, fileIndex, selectedAudio, forceTranscode, restartKey])
 
   // Attach the stream to the video element once we know the URL.
   useEffect(() => {
@@ -417,6 +439,7 @@ export function Player({ sessionId, fileIndex, resumePositionSec, title, theme, 
     }
 
     const onLoadedMetadata = () => {
+      setHasPlayed(true)
       setStatus('Playing')
       // A pending seek wins: after an audio-track switch, resume where the
       // user was rather than from the original resume point.
@@ -426,8 +449,22 @@ export function Player({ sessionId, fileIndex, resumePositionSec, title, theme, 
         video.currentTime = seek
       }
     }
-    const onCanPlay = () => setStatus('Playing')
+    const onCanPlay = () => {
+      setHasPlayed(true)
+      setStatus('Playing')
+    }
+    // After a buffer stall the browser fires `playing`, but `canplay` is not
+    // guaranteed to fire again. Without this the spinner stays up while the
+    // video is already playing again.
+    const onPlaying = () => {
+      setHasPlayed(true)
+      setStatus('Playing')
+    }
     const onWaiting = () => setStatus('Buffering…')
+    const onEnded = () => {
+      endedRef.current = true
+      setStatus('Finished')
+    }
     const onError = () => {
       if (mode === 'direct') {
         setCanForceTranscode(true)
@@ -437,14 +474,18 @@ export function Player({ sessionId, fileIndex, resumePositionSec, title, theme, 
 
     video.addEventListener('loadedmetadata', onLoadedMetadata)
     video.addEventListener('canplay', onCanPlay)
+    video.addEventListener('playing', onPlaying)
     video.addEventListener('waiting', onWaiting)
+    video.addEventListener('ended', onEnded)
     video.addEventListener('error', onError)
 
     return () => {
       cancelled = true
       video.removeEventListener('loadedmetadata', onLoadedMetadata)
       video.removeEventListener('canplay', onCanPlay)
+      video.removeEventListener('playing', onPlaying)
       video.removeEventListener('waiting', onWaiting)
+      video.removeEventListener('ended', onEnded)
       video.removeEventListener('error', onError)
       // Release the old source so a re-run doesn't keep the old connection
       // or stale range requests alive.
@@ -453,6 +494,42 @@ export function Player({ sessionId, fileIndex, resumePositionSec, title, theme, 
       hls?.destroy()
     }
   }, [url, mode])
+
+  // A dead torrent or a stalled transcoder produces no error for hls.js to
+  // report. Watch for forward progress even when the status still reads
+  // "Playing" — a growing HLS playlist can freeze at the end of its buffer.
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video || !url || error || !hasPlayed) return
+
+    let lastProgress = Date.now()
+    const mark = () => {
+      lastProgress = Date.now()
+    }
+    video.addEventListener('timeupdate', mark)
+    video.addEventListener('progress', mark)
+    video.addEventListener('playing', mark)
+
+    const timer = setInterval(() => {
+      // A user pause or a finished video is not a stall.
+      if (endedRef.current || (video.paused && !video.ended)) {
+        lastProgress = Date.now()
+        return
+      }
+      if (Date.now() - lastProgress <= STALL_TIMEOUT_MS) return
+      setError(
+        'Playback stalled — no data is arriving from the torrent. ' +
+          'Wait for more peers, or retry the stream.'
+      )
+    }, STALL_CHECK_MS)
+
+    return () => {
+      clearInterval(timer)
+      video.removeEventListener('timeupdate', mark)
+      video.removeEventListener('playing', mark)
+      video.removeEventListener('progress', mark)
+    }
+  }, [url, error, hasPlayed])
 
   // Persist the playback position.
   useEffect(() => {
@@ -526,40 +603,66 @@ export function Player({ sessionId, fileIndex, resumePositionSec, title, theme, 
     }
   }
 
-  // Space toggles play/pause, Escape closes (the audio menu first, then the
-  // player), F toggles fullscreen.
+  /** Jump a fixed number of seconds, clamped to the video's range. */
+  const seekBy = useCallback((delta: number) => {
+    const video = videoRef.current
+    if (!video || !Number.isFinite(video.duration)) return
+    const wasEnded = video.ended
+    video.currentTime = Math.min(Math.max(video.currentTime + delta, 0), video.duration)
+    if (wasEnded) {
+      // Seeking back from the end should resume playback, not leave a paused
+      // frame with a stale "Finished" status.
+      endedRef.current = false
+      setStatus('Playing')
+      void video.play().catch(() => undefined)
+    }
+  }, [])
+
+  // Space toggles play/pause, ←/→ seek back/forward, Escape closes (the audio
+  // menu first, then the player), F toggles fullscreen. While the player is
+  // open it owns these keys regardless of what has focus — a focused button
+  // (or a result behind the overlay) used to silently swallow every shortcut.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        if (audioMenuOpen) {
-          event.preventDefault()
-          setAudioMenuOpen(false)
-          return
-        }
-        onClose()
+      const key = event.key.toLowerCase()
+
+      if (key === 'escape') {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        if (audioMenuOpen) setAudioMenuOpen(false)
+        else onClose()
         return
       }
-      const target = event.target as HTMLElement | null
-      const interactive = target?.closest(
-        'button, input, select, textarea, a, [role="button"]'
-      )
-      if (event.key === 'f' && !interactive) {
-        event.preventDefault()
+
+      // Don't hijack browser/app chords such as Ctrl+K or Ctrl+F.
+      if (event.ctrlKey || event.metaKey || event.altKey) return
+
+      const seek = key === 'arrowleft' || key === 'arrowright'
+      const togglePlay = event.code === 'Space'
+      if (key !== 'f' && !seek && !togglePlay) return
+
+      // Capture phase + stopImmediatePropagation keeps a focused control from
+      // also acting on the same key (e.g. Space re-clicking a button).
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      // Held keys would flip playback or fullscreen repeatedly; seeking may
+      // still repeat so holding an arrow scrubs continuously.
+      if (event.repeat && (key === 'f' || togglePlay)) return
+
+      if (key === 'f') {
         if (document.fullscreenElement) void document.exitFullscreen()
         else void containerRef.current?.requestFullscreen()
-        return
-      }
-      // Leave Space alone when a control is focused — it would both activate
-      // the control and toggle playback.
-      if (event.code === 'Space' && videoRef.current && !interactive) {
-        event.preventDefault()
+      } else if (seek) {
+        seekBy(key === 'arrowright' ? SEEK_STEP_SEC : -SEEK_STEP_SEC)
+      } else if (videoRef.current) {
         if (videoRef.current.paused) void videoRef.current.play()
         else videoRef.current.pause()
       }
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose, audioMenuOpen])
+    // Capture so a modal or a focused control cannot consume the key first.
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [onClose, audioMenuOpen, seekBy])
 
   // Stop the HLS transcoder when the player closes, and stop the video.
   useEffect(() => {
@@ -567,6 +670,14 @@ export function Player({ sessionId, fileIndex, resumePositionSec, title, theme, 
       void api.streamStop(sessionId)
     }
   }, [sessionId])
+
+  const restart = (transcode: boolean) => {
+    setError(null)
+    setStatus(transcode ? 'Starting transcoder…' : 'Preparing stream…')
+    setUrl(null)
+    setForceTranscode(transcode)
+    setRestartKey((key) => key + 1)
+  }
 
   return (
     <div
@@ -577,7 +688,7 @@ export function Player({ sessionId, fileIndex, resumePositionSec, title, theme, 
         if (document.fullscreenElement) void document.exitFullscreen()
         else void container?.requestFullscreen()
       }}
-      title="Double-click or F for fullscreen"
+      title="←/→ seek 10 seconds · Space play/pause · F or double-click fullscreen"
     >
       <div className="flex h-12 shrink-0 items-center gap-3 bg-ink-900 px-4">
         <span className="max-w-[50%] truncate text-sm font-medium text-mist-100" title={title ?? 'Player'}>
@@ -716,30 +827,22 @@ export function Player({ sessionId, fileIndex, resumePositionSec, title, theme, 
             <div className="max-w-md rounded-lg border border-bad-500/40 bg-ink-900 p-4 text-center">
               <AlertTriangle size={20} className="mx-auto mb-2 text-bad-500" />
               <p className="text-sm text-mist-100">{error}</p>
-              {canForceTranscode && (
+              <div className="mt-3 flex flex-wrap justify-center gap-2">
                 <button
-                  onClick={() => {
-                    setError(null)
-                    setUrl(null)
-                    void api
-                      .streamStart({
-                        sessionId,
-                        fileIndex,
-                        forceTranscode: true,
-                        audioTrack: selectedAudio ?? undefined
-                      })
-                      .then((target) => {
-                        setMode(target.mode)
-                        setUrl(target.url)
-                        setCanForceTranscode(false)
-                      })
-                      .catch((err) => setError((err as Error).message))
-                  }}
-                  className="mt-3 rounded-lg bg-accent-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-500"
+                  onClick={() => restart(false)}
+                  className="rounded-lg border border-ink-600 bg-ink-800 px-3 py-1.5 text-xs font-medium text-mist-100 transition-colors hover:bg-ink-700"
                 >
-                  Retry with transcoding
+                  Try again
                 </button>
-              )}
+                {canForceTranscode && (
+                  <button
+                    onClick={() => restart(true)}
+                    className="rounded-lg bg-accent-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-500"
+                  >
+                    Retry with transcoding
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         )}

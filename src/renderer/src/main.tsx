@@ -20,7 +20,7 @@ createRoot(document.getElementById('root')!).render(
     <QueryClientProvider client={queryClient}>
       <App />
       <Toaster
-        theme="dark"
+        theme="system"
         position="bottom-right"
         toastOptions={{
           style: {

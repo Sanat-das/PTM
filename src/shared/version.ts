@@ -6,3 +6,6 @@ export const APP_NAME = 'Play Torrent Media'
 
 /** Short description shown in the app header and used as package metadata. */
 export const APP_TAGLINE = 'Search torrents, check reviews, watch it all in one app'
+
+/** Credited in the About dialog. */
+export const APP_MAKER = 'Sanat Das'

@@ -1,5 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import { Activity, Film, Library, Pause, Search, Settings as SettingsIcon, Tv } from 'lucide-react'
+import {
+  Activity,
+  Film,
+  Info,
+  Library,
+  Pause,
+  Search,
+  Settings as SettingsIcon,
+  Tv
+} from 'lucide-react'
 import { formatBytes } from '../../../shared/filters.ts'
 import type { DownloadsSummary, SearchSuggestion } from '../../../shared/types.ts'
 import { APP_NAME, APP_TAGLINE } from '../../../shared/version.ts'
@@ -10,12 +19,14 @@ interface TopBarProps {
   onOpenSettings: () => void
   onOpenLibrary: () => void
   onOpenDiagnostics: () => void
+  onOpenAbout: () => void
 }
 
 export function TopBar({
   onOpenSettings,
   onOpenLibrary,
-  onOpenDiagnostics
+  onOpenDiagnostics,
+  onOpenAbout
 }: TopBarProps) {
   const query = useUiStore((state) => state.query)
   const setQuery = useUiStore((state) => state.setQuery)
@@ -66,15 +77,29 @@ export function TopBar({
     return () => clearTimeout(timer)
   }, [query])
 
+  // Ctrl/Cmd+K always opens search, whatever has focus and whatever overlay is
+  // on top. Use capture so a modal's key handler cannot consume it first.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key === 'k') {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
-        inputRef.current?.focus()
+        event.stopImmediatePropagation()
+        const ui = useUiStore.getState()
+        const hadOverlay = ui.panel !== 'none' || Boolean(ui.player)
+        if (ui.panel !== 'none') ui.setPanel('none')
+        if (ui.player) ui.closePlayer()
+        const focusInput = () => {
+          inputRef.current?.focus()
+          inputRef.current?.select()
+        }
+        focusInput()
+        // Overlays restore focus to their opener on unmount; re-focus once
+        // they are gone so the search box actually keeps the caret.
+        if (hadOverlay) requestAnimationFrame(focusInput)
       }
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
   }, [])
 
   const pickSuggestion = (suggestion: SearchSuggestion) => {
@@ -226,6 +251,9 @@ export function TopBar({
         </IconButton>
         <IconButton label="Settings" onClick={onOpenSettings}>
           <SettingsIcon size={16} />
+        </IconButton>
+        <IconButton label="About" onClick={onOpenAbout}>
+          <Info size={16} />
         </IconButton>
       </div>
     </header>

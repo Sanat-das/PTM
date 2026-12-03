@@ -396,6 +396,9 @@ export function Overlay({
   // Escape closes the overlay; Tab cycles within it.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      // The player sits above every panel and owns the keyboard while open.
+      // Without this, Escape would close both the player and the panel below.
+      if (useUiStore.getState().player) return
       if (event.key === 'Escape') {
         event.stopPropagation()
         event.preventDefault()

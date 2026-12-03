@@ -88,8 +88,10 @@ export function startHlsTranscode(options: TranscodeOptions): TranscodeResult {
     args.push(
       '-c:v',
       'libx264',
+      // First-frame latency matters more than compression here: a 10-bit
+      // HEVC source on a laptop can otherwise take ~10s to emit one segment.
       '-preset',
-      options.preset ?? 'veryfast',
+      options.preset ?? 'ultrafast',
       '-crf',
       String(options.crf ?? 23),
       '-pix_fmt',
@@ -100,10 +102,14 @@ export function startHlsTranscode(options: TranscodeOptions): TranscodeResult {
       '128k',
       '-ac',
       '2',
+      // Short segments + forced keyframes let hls.js start after ~2 seconds
+      // of encoding instead of waiting for the source's next keyframe (~10s).
+      '-force_key_frames',
+      'expr:gte(t,n_forced*2)',
       '-f',
       'hls',
       '-hls_time',
-      '4',
+      '2',
       '-hls_list_size',
       '0',
       '-hls_flags',
